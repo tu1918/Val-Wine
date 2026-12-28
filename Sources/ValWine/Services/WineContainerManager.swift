@@ -695,7 +695,7 @@ final class WineContainerManager: ObservableObject {
         "AllowSetGamma"=dword:00000000\r\n\
         "CursorClippingLocksWindows"="n"\r\n\
         "GrabFullscreen"="y"\r\n\
-        "RetinaMode"="Y"\r\n\
+        "RetinaMode"="\(desiredRetinaMode)"\r\n\
         "WindowsFloatWhenInactive"="none"\r\n\r\n\
         [HKEY_LOCAL_MACHINE\\Software\\Wine\\Drives]\r\n\
         "c:"="hd"\r\n\
@@ -823,6 +823,60 @@ final class WineContainerManager: ObservableObject {
         let height = Int((screen.frame.height * scale).rounded())
         return (max(640, width), max(480, height))
     }
+
+    /// Wine's Mac Driver "RetinaMode" makes the virtual desktop backing-scale()d. On a non-Retina
+    /// display (backingScaleFactor == 1) enabling it doubles the virtual desktop (2x width/height)
+    /// while the game still renders at the panel resolution, so the picture lands in the top-left
+    /// quarter of the screen. Only enable it when a real high-DPI panel is attached.
+    var desiredRetinaMode: String {
+        let hasHighDPIScreen = NSScreen.screens.contains { $0.backingScaleFactor >= 1.5 }
+        return hasHighDPIScreen ? "Y" : "N"
+    }
+
+    /// Force the container registry's Wine Mac Driver RetinaMode to match the attached displays.
+    /// Runs on every launch so existing containers created by older builds get healed automatically.
+    private func applyRetinaModeIfNeeded(runtime: WineRuntimeInfo, env: [String: String], logURL: URL) async throws {
+        let desired = desiredRetinaMode
+        let current = (try? String(contentsOf: paths.userRegURL, encoding: .utf8)) ?? ""
+        let marker = "\"RetinaMode\"=\""
+        if let range = current.range(of: marker, options: .backwards) {
+            let rest = current[range.upperBound...]
+            if let end = rest.firstIndex(of: "\"") {
+                let value = String(rest[rest.startIndex..<end])
+                if value == desired { return }
+            }
+        }
+
+        let regContent = """
+        Windows Registry Editor Version 5.00\r\n\r\n\
+        [HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]\r\n\
+        "RetinaMode"="\(desired)"\r\n
+        """
+        let tmpReg = paths.configURL.appendingPathComponent("retina-mode.reg")
+        var utf16Data = Data([0xFF, 0xFE])
+        if let body = regContent.data(using: .utf16LittleEndian) {
+            utf16Data.append(body)
+        }
+        try utf16Data.write(to: tmpReg, options: .atomic)
+
+        var regEnv = env
+        regEnv["WINEDEBUG"] = "-all"
+        try await runProcessAndWait(
+            executable: runtime.wineExecutable,
+            arguments: ["regedit", "/S", tmpReg.path],
+            environment: regEnv,
+            logURL: logURL,
+            workingDirectory: paths.driveCURL
+        )
+        _ = try? await runProcessAndWait(
+            executable: runtime.wineserverExecutable,
+            arguments: ["-w"],
+            environment: regEnv,
+            logURL: logURL,
+            workingDirectory: paths.rootURL
+        )
+    }
+
 
     /// Human readable target in-game resolution, shown in Settings
     var targetGameResolutionText: String {
@@ -1737,6 +1791,10 @@ final class WineContainerManager: ObservableObject {
 
                 // Sync Wine LogPixels DPI if user adjusted launcher UI scale in Settings
                 try? await applyLauncherDPIIfNeeded(runtime: runtime, env: env, logURL: logURL)
+
+                // Heal Wine RetinaMode: forces virtual desktop = panel size on non-Retina displays
+                // (RetinaMode=Y doubled it to 5120x2880 and pinned the game to the top-left quarter)
+                try? await applyRetinaModeIfNeeded(runtime: runtime, env: env, logURL: logURL)
 
                 // Sync the in-game resolution / aspect ratio so the game fills the display instead of a corner
                 let displayResult = applyGameDisplayProfile()
