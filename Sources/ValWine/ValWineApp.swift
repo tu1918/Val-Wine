@@ -56,7 +56,7 @@ struct ValWineApp: App {
                 Divider()
 
                 Toggle(
-                    "4:3 拉伸模式 (WINE_FORCE_4_3)",
+                    "非原生比例拉伸 (WINE_FORCE_4_3)",
                     isOn: Binding(
                         get: { manager.state.force43Stretch },
                         set: { _ in manager.toggleForce43Stretch() }

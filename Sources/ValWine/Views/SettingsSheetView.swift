@@ -85,11 +85,71 @@ struct SettingsSheetView: View {
                                 }
                             }
 
+                            // Game in-game display mode (resolution / aspect ratio)
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("游戏内显示模式（分辨率 / 比例）")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                        Text("默认跟随显示器当前分辨率与比例；4:3 / 16:9 / 16:10 作为可选功能，下次启动生效")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.58))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer()
+                                    Text("当前 \(manager.currentDisplayResolutionText)")
+                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(Color(hex: 0xFF8A94))
+                                }
+
+                                Text("目标分辨率 \(manager.targetGameResolutionText)")
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.58))
+
+
+                                HStack(spacing: 6) {
+                                    ForEach(GameDisplayProfile.allCases, id: \.self) { profile in
+                                        let isSelected = manager.state.gameDisplayProfile == profile
+                                        Button(action: { manager.setGameDisplayProfile(profile) }) {
+                                            Text(profile.shortName)
+                                                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                                                .foregroundStyle(isSelected ? .white : .white.opacity(0.74))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 6)
+                                                .background(isSelected ? Color.valRed : Color.white.opacity(0.06))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 5)
+                                                        .stroke(isSelected ? Color.valRed : Color.white.opacity(0.12), lineWidth: 1)
+                                                )
+                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if manager.state.gameDisplayProfile == .custom {
+                                    HStack(spacing: 14) {
+                                        resolutionStepper(
+                                            title: "宽",
+                                            value: manager.state.customGameWidth,
+                                            range: 640...7680
+                                        ) { manager.setCustomGameResolution(width: $0) }
+                                        resolutionStepper(
+                                            title: "高",
+                                            value: manager.state.customGameHeight,
+                                            range: 480...4320
+                                        ) { manager.setCustomGameResolution(height: $0) }
+                                        Spacer()
+                                    }
+                                }
+                            }
+
                             Divider().overlay(Color.white.opacity(0.08))
 
                             settingToggleRow(
-                                title: "4:3 拉伸模式 (WINE_FORCE_4_3)",
-                                subtitle: "无边框全屏自动拉伸，下次启动游戏生效",
+                                title: "非原生比例拉伸到全屏 (WINE_FORCE_4_3)",
+                                subtitle: "仅在 4:3 / 16:9 / 16:10 / 自定义模式下生效；跟随显示器时游戏已铺满屏幕",
                                 isOn: Binding(
                                     get: { manager.state.force43Stretch },
                                     set: { _ in manager.toggleForce43Stretch() }
@@ -450,6 +510,29 @@ struct SettingsSheetView: View {
                 .stroke(Color.white.opacity(0.09), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func resolutionStepper(
+        title: String,
+        value: Int,
+        range: ClosedRange<Int>,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.58))
+            Stepper(
+                value: Binding(get: { value }, set: { onChange($0) }),
+                in: range,
+                step: 8
+            ) {
+                Text("\(value)")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+            }
+            .controlSize(.small)
+        }
     }
 
     private func settingToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {

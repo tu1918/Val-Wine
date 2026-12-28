@@ -385,7 +385,10 @@ final class WineContainerManager: ObservableObject {
         env["FINEWINE_RAW_MOUSE"] = "1"
         env["WINEMAC_RAW_SOURCE"] = "hid"
         env["WINEMAC_RAW_SOURCE_REQUEST_PERMISSION"] = "1"
-        env["WINE_FORCE_4_3"] = state.force43Stretch ? "1" : "0"
+        // 4:3 stretch only matters when the in-game resolution differs from the display resolution.
+        // In "follow display" mode the game already fills the screen, so stretching would distort it.
+        let stretchNonNative = state.force43Stretch && state.gameDisplayProfile != .native
+        env["WINE_FORCE_4_3"] = stretchNonNative ? "1" : "0"
 
         if effectiveGraphicsBackend == .molten3d, let m3dURL = resolvedMolten3DURL {
             let m3dWineDir = m3dURL.appendingPathComponent("wine", isDirectory: true).path
@@ -799,6 +802,188 @@ final class WineContainerManager: ObservableObject {
         )
         state.appliedLauncherUIScalePercent = state.launcherUIScalePercent
         saveState()
+    }
+
+    // MARK: - Game Display Profile (in-game resolution / aspect ratio)
+
+    /// Current display resolution (in pixels) used as the reference for the in-game resolution
+    var currentDisplayResolution: (width: Int, height: Int) {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return (1920, 1080) }
+        let screen: NSScreen
+        if let main = NSScreen.main {
+            screen = main
+        } else if let largest = screens.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+            screen = largest
+        } else {
+            return (1920, 1080)
+        }
+        let scale = screen.backingScaleFactor
+        let width = Int((screen.frame.width * scale).rounded())
+        let height = Int((screen.frame.height * scale).rounded())
+        return (max(640, width), max(480, height))
+    }
+
+    /// Human readable target in-game resolution, shown in Settings
+    var targetGameResolutionText: String {
+        let resolution = targetGameResolution()
+        return "\(resolution.width)x\(resolution.height)"
+    }
+    /// Human readable current display resolution, shown in Settings
+    var currentDisplayResolutionText: String {
+        let resolution = currentDisplayResolution
+        return "\(resolution.width)x\(resolution.height)"
+    }
+
+    /// Target in-game resolution derived from the selected display profile
+    func targetGameResolution() -> (width: Int, height: Int) {
+        let display = currentDisplayResolution
+        switch state.gameDisplayProfile {
+        case .native:
+            return display
+        case .custom:
+            return (state.customGameWidth, state.customGameHeight)
+        default:
+            guard let aspect = state.gameDisplayProfile.aspectRatio else { return display }
+            var width = display.width
+            var height = Int((Double(display.width) / aspect).rounded())
+            if height > display.height {
+                height = display.height
+                width = Int((Double(display.height) * aspect).rounded())
+            }
+            return (Self.evenResolution(width), Self.evenResolution(height))
+        }
+    }
+
+    /// Renderers dislike odd pixel counts, so keep every generated resolution even
+    private static func evenResolution(_ value: Int) -> Int {
+        value % 2 == 0 ? value : value - 1
+    }
+
+    /// Locate VALORANT's GameUserSettings.ini files (shared + per-account) inside the container
+    func gameUserSettingsFiles() -> [URL] {
+        let fm = FileManager.default
+        var configDirs: [URL] = []
+        let knownPaths = [
+            "Program Files (x86)/Tencent Games/VALORANT/live/ShooterGame/Saved/Config",
+            "Program Files/Tencent Games/VALORANT/live/ShooterGame/Saved/Config",
+            "Program Files (x86)/Riot Games/VALORANT/live/ShooterGame/Saved/Config"
+        ]
+        for relative in knownPaths {
+            let url = paths.driveCURL.appendingPathComponent(relative, isDirectory: true)
+            if fm.fileExists(atPath: url.path) { configDirs.append(url) }
+        }
+        if configDirs.isEmpty {
+            // Fallback: scan the Program Files trees for the ShooterGame config root
+            for root in ["Program Files (x86)", "Program Files"] {
+                let base = paths.driveCURL.appendingPathComponent(root, isDirectory: true)
+                guard let enumerator = fm.enumerator(
+                    at: base,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for case let directory as URL in enumerator {
+                    if directory.lastPathComponent == "ShooterGame" {
+                        let configDir = directory.appendingPathComponent("Saved/Config", isDirectory: true)
+                        if fm.fileExists(atPath: configDir.path) { configDirs.append(configDir) }
+                        enumerator.skipDescendants()
+                    }
+                }
+            }
+        }
+
+        var files: [URL] = []
+        for configDir in configDirs {
+            var candidates = [configDir.appendingPathComponent("WindowsClient/GameUserSettings.ini", isDirectory: false)]
+            if let entries = try? fm.contentsOfDirectory(at: configDir, includingPropertiesForKeys: nil) {
+                for entry in entries where entry.hasDirectoryPath {
+                    candidates.append(entry.appendingPathComponent("WindowsClient/GameUserSettings.ini", isDirectory: false))
+                }
+            }
+            for candidate in candidates where fm.fileExists(atPath: candidate.path) {
+                files.append(candidate)
+            }
+        }
+        var seen = Set<String>()
+        return files.filter { seen.insert($0.path).inserted }
+    }
+
+    /// Write the target in-game resolution into every GameUserSettings.ini so the game fills the display
+    @discardableResult
+    func applyGameDisplayProfile() -> (updatedFiles: Int, width: Int, height: Int) {
+        let target = targetGameResolution()
+        var updated = 0
+        for file in gameUserSettingsFiles() {
+            if applyResolution(to: file, width: target.width, height: target.height) { updated += 1 }
+        }
+        return (updated, target.width, target.height)
+    }
+
+    /// Patch the resolution keys of a UE GameUserSettings.ini in place
+    private func applyResolution(to file: URL, width: Int, height: Int) -> Bool {
+        guard let original = try? String(contentsOf: file, encoding: .utf8) else { return false }
+        let eol = original.contains("\r\n") ? "\r\n" : "\n"
+        var lines = original.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+
+        let updates: [(key: String, value: String)] = [
+            ("ResolutionSizeX", "\(width)"),
+            ("ResolutionSizeY", "\(height)"),
+            ("LastUserConfirmedResolutionSizeX", "\(width)"),
+            ("LastUserConfirmedResolutionSizeY", "\(height)"),
+            ("WindowPosX", "0"),
+            ("WindowPosY", "0")
+        ]
+
+        var changed = false
+        var applied = Set<String>()
+        for index in lines.indices {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let separator = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[trimmed.startIndex..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let update = updates.first(where: { $0.key == key }) else { continue }
+            applied.insert(key)
+            let newLine = "\(update.key)=\(update.value)"
+            if lines[index] != newLine {
+                lines[index] = newLine
+                changed = true
+            }
+        }
+
+        let missing = updates.filter { !applied.contains($0.key) }
+        if !missing.isEmpty {
+            let block = missing.map { "\($0.key)=\($0.value)" }
+            if let headerIndex = lines.firstIndex(where: { $0.contains("ShooterGameUserSettings]") }) {
+                lines.insert(contentsOf: block, at: headerIndex + 1)
+            } else {
+                lines.append(contentsOf: block)
+            }
+            changed = true
+        }
+
+        guard changed else { return false }
+        try? lines.joined(separator: eol).write(to: file, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    /// Switch the in-game display profile (default: follow the current display resolution & ratio)
+    func setGameDisplayProfile(_ profile: GameDisplayProfile) {
+        state.gameDisplayProfile = profile
+        if profile == .fourThree { state.force43Stretch = true }
+        saveState()
+        let target = targetGameResolution()
+        let result = applyGameDisplayProfile()
+        statusBannerMessage = result.updatedFiles > 0
+            ? "游戏显示模式「\(profile.displayName)」：\(target.width)x\(target.height)，已写入 \(result.updatedFiles) 份游戏配置"
+            : "游戏显示模式「\(profile.displayName)」：\(target.width)x\(target.height)，下次启动生效"
+    }
+
+    /// Adjust the custom in-game resolution (only used by the .custom profile)
+    func setCustomGameResolution(width: Int? = nil, height: Int? = nil) {
+        if let width { state.customGameWidth = max(640, min(7680, width)) }
+        if let height { state.customGameHeight = max(480, min(4320, height)) }
+        saveState()
+        let target = targetGameResolution()
+        statusBannerMessage = "自定义分辨率：\(target.width)x\(target.height)，下次启动生效"
     }
 
     /// Encode REG_MULTI_SZ hex bytes for Wine regedit import
@@ -1552,6 +1737,12 @@ final class WineContainerManager: ObservableObject {
 
                 // Sync Wine LogPixels DPI if user adjusted launcher UI scale in Settings
                 try? await applyLauncherDPIIfNeeded(runtime: runtime, env: env, logURL: logURL)
+
+                // Sync the in-game resolution / aspect ratio so the game fills the display instead of a corner
+                let displayResult = applyGameDisplayProfile()
+                if displayResult.updatedFiles > 0 {
+                    statusBannerMessage = "已按「\(state.gameDisplayProfile.displayName)」写入游戏分辨率 \(displayResult.width)x\(displayResult.height)"
+                }
                 guard !Task.isCancelled, phase == .launching else { return }
 
                 // Sync cross86-config.json before launch
@@ -1972,7 +2163,9 @@ final class WineContainerManager: ObservableObject {
     func toggleForce43Stretch() {
         state.force43Stretch.toggle()
         saveState()
-        statusBannerMessage = state.force43Stretch ? "已开启 4:3 拉伸模式（下次启动生效）" : "已关闭 4:3 拉伸模式（下次启动生效）"
+        statusBannerMessage = state.force43Stretch
+            ? "已开启非原生比例拉伸（下次启动生效）"
+            : "已关闭非原生比例拉伸（下次启动生效）"
     }
 
     func toggleMetalHUD() {

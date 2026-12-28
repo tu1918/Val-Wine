@@ -499,7 +499,8 @@ struct MainContentView: View {
 
     private var heroSubtitle: String {
         var tags: [String] = ["Apple Silicon Metal"]
-        if manager.state.force43Stretch { tags.append("4:3 拉伸") }
+        tags.append("显示 \(manager.state.gameDisplayProfile.shortName)")
+        if manager.state.force43Stretch && manager.state.gameDisplayProfile != .native { tags.append("拉伸") }
         if manager.state.metalHUDEnabled { tags.append("Metal HUD") }
         if manager.state.developerMode { tags.append("开发者日志") }
         let tagLine = tags.joined(separator: " · ")

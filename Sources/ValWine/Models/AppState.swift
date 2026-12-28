@@ -47,6 +47,48 @@ enum GraphicsBackend: String, Codable, CaseIterable, Equatable {
     }
 }
 
+/// In-game display profile: which resolution / aspect ratio the game renders at inside the container.
+/// `.native` follows the current display resolution & ratio (default), the rest are optional presets.
+enum GameDisplayProfile: String, Codable, CaseIterable, Equatable {
+    case native = "native"
+    case fourThree = "4:3"
+    case sixteenNine = "16:9"
+    case sixteenTen = "16:10"
+    case custom = "custom"
+
+    var displayName: String {
+        switch self {
+        case .native: return "跟随显示器"
+        case .fourThree: return "4:3"
+        case .sixteenNine: return "16:9"
+        case .sixteenTen: return "16:10"
+        case .custom: return "自定义"
+        }
+    }
+
+    /// Short label used on the segmented selector
+    var shortName: String {
+        switch self {
+        case .native: return "跟随"
+        case .fourThree: return "4:3"
+        case .sixteenNine: return "16:9"
+        case .sixteenTen: return "16:10"
+        case .custom: return "自定义"
+        }
+    }
+
+    /// Target aspect ratio (width / height); nil means "keep the display as-is"
+    var aspectRatio: Double? {
+        switch self {
+        case .native: return nil
+        case .fourThree: return 4.0 / 3.0
+        case .sixteenNine: return 16.0 / 9.0
+        case .sixteenTen: return 16.0 / 10.0
+        case .custom: return nil
+        }
+    }
+}
+
 /// Persisted state stored at ~/Library/Application Support/Val-Wine/config/state.json
 struct ContainerState: Codable, Equatable {
     var isInstalled: Bool = false
@@ -69,6 +111,11 @@ struct ContainerState: Codable, Equatable {
     var runtimeUpdateBaseURL: String? = nil
     var isAnnouncementCollapsed: Bool = false
     /// Windows DPI scaling percentage for the official game launcher & installer (100, 125, 150, 175, 200)
+    /// In-game display profile (default: follow the current display resolution & ratio)
+    var gameDisplayProfile: GameDisplayProfile = .native
+    /// Custom in-game resolution, only used when gameDisplayProfile == .custom
+    var customGameWidth: Int = 1920
+    var customGameHeight: Int = 1080
     var launcherUIScalePercent: Int = 150
     var appliedLauncherUIScalePercent: Int? = nil
 
@@ -89,6 +136,11 @@ struct ContainerState: Codable, Equatable {
         graphicsBackend = try c.decodeIfPresent(GraphicsBackend.self, forKey: .graphicsBackend) ?? .dxmt
         customMolten3DPath = try c.decodeIfPresent(String.self, forKey: .customMolten3DPath)
         installedRuntimeVersion = try c.decodeIfPresent(String.self, forKey: .installedRuntimeVersion)
+        gameDisplayProfile = try c.decodeIfPresent(GameDisplayProfile.self, forKey: .gameDisplayProfile) ?? .native
+        let decodedWidth = try c.decodeIfPresent(Int.self, forKey: .customGameWidth) ?? 1920
+        let decodedHeight = try c.decodeIfPresent(Int.self, forKey: .customGameHeight) ?? 1080
+        customGameWidth = (640...7680).contains(decodedWidth) ? decodedWidth : 1920
+        customGameHeight = (480...4320).contains(decodedHeight) ? decodedHeight : 1080
         runtimeUpdateBaseURL = try c.decodeIfPresent(String.self, forKey: .runtimeUpdateBaseURL)
         isAnnouncementCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isAnnouncementCollapsed) ?? false
         let decodedScale = try c.decodeIfPresent(Int.self, forKey: .launcherUIScalePercent) ?? 150
